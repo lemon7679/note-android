@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.OpenInFull
@@ -67,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -355,7 +357,14 @@ private fun documentIcon(doc: OpenDocument): ImageVector =
  * [trailing] holds the document's own buttons (undo/redo, search).
  */
 @Composable
-fun FloatingHeader(app: AppModel, documentId: String, title: String, icon: ImageVector, trailing: @Composable RowScope.() -> Unit) {
+fun FloatingHeader(
+    app: AppModel,
+    documentId: String,
+    title: String,
+    icon: ImageVector,
+    onHideMenus: (() -> Unit)? = null,
+    trailing: @Composable RowScope.() -> Unit,
+) {
     val c = NoteTheme.colors
     val mover by rememberUpdatedState(LocalFloatingMover.current)
     var menu by remember { mutableStateOf(false) }
@@ -385,12 +394,38 @@ fun FloatingHeader(app: AppModel, documentId: String, title: String, icon: Image
                     leadingIcon = { Icon(Icons.Outlined.SwapHoriz, null) })
                 DropdownMenuItem({ Text("떠 있는 창 하나 더 열기") }, { menu = false; app.requestDocument(DocumentPlacement.Floating) },
                     leadingIcon = { Icon(Icons.Outlined.PictureInPictureAlt, null) })
+                if (onHideMenus != null) {
+                    HorizontalDivider()
+                    DropdownMenuItem({ Text("메뉴 숨기기") }, { menu = false; onHideMenus() },
+                        leadingIcon = { Icon(Icons.Outlined.Fullscreen, null) })
+                }
             }
         }
         NoteIconButton(Icons.Outlined.Remove, "최소화") { app.setCollapsed(documentId, true) }
         NoteIconButton(Icons.Outlined.Close, "창 닫기") { app.closeDocument(documentId) }
     }
     Hairline()
+}
+
+/**
+ * A floating window with its menus hidden has no title bar: a short grey bar in the middle of
+ * its top edge (like a floating app on Android) moves it instead. The touch area is a little
+ * larger than the bar but small enough to leave the page free for writing.
+ */
+@Composable
+fun FloatingGrabBar(modifier: Modifier = Modifier) {
+    val mover by rememberUpdatedState(LocalFloatingMover.current)
+    Box(modifier.size(width = 96.dp, height = 24.dp)
+        .pointerInput(Unit) {
+            detectDragGestures(onDragEnd = { mover?.onEnd() }, onDragCancel = { mover?.onEnd() }) { change, amount ->
+                change.consume()
+                mover?.onDrag(amount)
+            }
+        }
+        .semantics { contentDescription = "끌어서 창을 옮깁니다" },
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(width = 44.dp, height = 5.dp).clip(CircleShape).background(Color(0xFF9E9E9E)))
+    }
 }
 
 /**

@@ -132,6 +132,7 @@ import com.lemon7679.note.app.backTargetId
 import com.lemon7679.note.app.closeDocument
 import com.lemon7679.note.app.closeWorkspace
 import com.lemon7679.note.app.openDocumentCount
+import com.lemon7679.note.ui.FloatingGrabBar
 import com.lemon7679.note.ui.FloatingHeader
 import com.lemon7679.note.ui.WindowMenuButton
 import com.lemon7679.note.app.PageLayout
@@ -265,19 +266,21 @@ fun NotebookEditor(app: AppModel, model: EditorModel, role: PaneRole = PaneRole.
     BackHandler(app.backTargetId == model.documentId) {
         if (menusHidden) menusHidden = false else app.closeDocument(model.documentId)
     }
-    LaunchedEffect(role) { if (role != PaneRole.SINGLE) menusHidden = false }
-    // Full screen also hides the status and navigation bars (a swipe from the edge shows them briefly).
+    // Alone on the screen, full screen also hides the status and navigation bars (a swipe from
+    // the edge shows them briefly). Half of the split screen or a floating window only hides its
+    // own menus: the other documents still need the bars.
+    val hidesSystemBars = menusHidden && role == PaneRole.SINGLE
     val view = LocalView.current
-    DisposableEffect(menusHidden) {
+    DisposableEffect(hidesSystemBars) {
         val window = (view.context as? android.app.Activity)?.window
         val bars = window?.let { WindowCompat.getInsetsController(it, view) }
-        if (menusHidden) {
+        if (hidesSystemBars) {
             bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             bars?.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             bars?.show(WindowInsetsCompat.Type.systemBars())
         }
-        onDispose { if (menusHidden) bars?.show(WindowInsetsCompat.Type.systemBars()) }
+        onDispose { if (hidesSystemBars) bars?.show(WindowInsetsCompat.Type.systemBars()) }
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -300,7 +303,8 @@ fun NotebookEditor(app: AppModel, model: EditorModel, role: PaneRole = PaneRole.
                 wasCompact = compact
             }
             Column {
-                if (role == PaneRole.FLOATING) FloatingHeader(app, model.documentId, model.title, Icons.AutoMirrored.Outlined.MenuBook) {
+                if (role == PaneRole.FLOATING) FloatingHeader(app, model.documentId, model.title, Icons.AutoMirrored.Outlined.MenuBook,
+                    onHideMenus = { showPenSettings = false; menusHidden = true }) {
                     NoteIconButton(Icons.AutoMirrored.Outlined.Undo, "실행 취소", enabled = model.canUndo) { model.undo() }
                     NoteIconButton(Icons.AutoMirrored.Outlined.Redo, "다시 실행", enabled = model.canRedo) { model.redo() }
                 } else TopBar(app, model, role, compact, showSidebar == true, onSidebar = { showSidebar = showSidebar != true },
@@ -359,6 +363,8 @@ fun NotebookEditor(app: AppModel, model: EditorModel, role: PaneRole = PaneRole.
                     })
                 if (menusHidden) {
                     ShowMenusButton(Modifier.align(Alignment.TopEnd)) { menusHidden = false }
+                    // A floating window without its title bar is moved by the grab bar on its top edge.
+                    if (role == PaneRole.FLOATING) FloatingGrabBar(Modifier.align(Alignment.TopCenter))
                 } else {
                     BottomOverlay(model)
                 }
@@ -518,7 +524,7 @@ private fun TopBar(
         NoteIconButton(Icons.Outlined.ViewSidebar, "페이지 목록", isOn = sidebar, onClick = onSidebar)
         WindowMenuButton(app, model.documentId)
         if (!compact) {
-            if (role == PaneRole.SINGLE) NoteIconButton(Icons.Outlined.Fullscreen, "메뉴 숨기기", onClick = onHideMenus)
+            NoteIconButton(Icons.Outlined.Fullscreen, "메뉴 숨기기", onClick = onHideMenus)
             val bookmarked = model.currentPage.bookmarked
             NoteIconButton(if (bookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, "책갈피", isOn = bookmarked) {
                 model.toggleBookmark(model.currentPageIndex)
@@ -565,10 +571,8 @@ private fun TopBar(
                         { moreMenu = false; model.toggleBookmark(model.currentPageIndex) })
                     DropdownMenuItem({ Text("검색과 책갈피") }, { moreMenu = false; onPanel() })
                 }
-                if (role == PaneRole.SINGLE) {
-                    DropdownMenuItem({ Text("메뉴 숨기기 (전체 화면)") }, { moreMenu = false; onHideMenus() },
-                        leadingIcon = { Icon(Icons.Outlined.Fullscreen, null) })
-                }
+                DropdownMenuItem({ Text(if (role == PaneRole.SINGLE) "메뉴 숨기기 (전체 화면)" else "메뉴 숨기기") },
+                    { moreMenu = false; onHideMenus() }, leadingIcon = { Icon(Icons.Outlined.Fullscreen, null) })
                 DropdownMenuItem({ Text("이름 변경") }, { moreMenu = false; onRename() })
                 DropdownMenuItem({ Text("표지…") }, { moreMenu = false; coverMenu = true })
                 if (app.strokeClipboard != null) DropdownMenuItem({ Text("붙여넣기") }, { moreMenu = false; onPaste() },
