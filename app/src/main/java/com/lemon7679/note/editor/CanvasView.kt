@@ -95,9 +95,12 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
         const val TILE = 512
 
         /** Discrete render zoom for `zoom`: the next level up in steps of 2^(1/3). */
-        fun renderLevel(zoom: Float): Float {
+        /** Zoom limit for A4-sized pages; bigger pages may zoom further (see [maxZoom]). */
+        const val BASE_MAX_ZOOM = 5f
+
+        fun renderLevel(zoom: Float, maxZoom: Float = BASE_MAX_ZOOM): Float {
             val steps = kotlin.math.ceil(3.0 * ln(zoom.toDouble()) / ln(2.0) - 0.05)
-            return 2.0.pow(steps / 3.0).toFloat().coerceIn(0.5f, 5f)
+            return 2.0.pow(steps / 3.0).toFloat().coerceIn(0.5f, maxZoom)
         }
     }
 
@@ -108,6 +111,11 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
     // Layout (content px at zoom 1) and view transform: view = content * zoom + offset.
     private var pageFrames: List<RectF> = emptyList()
     private var layoutScale = 1f
+    /**
+     * Zoom limit for this notebook. A big page is drawn smaller to fit the screen, so it may
+     * zoom in as far (on screen) as an A4 page can: 5× for A4-sized pages, more for bigger ones.
+     */
+    private var maxZoom = BASE_MAX_ZOOM
     private var contentWidth = 0f
     private var contentHeight = 0f
     private var lastLayoutWidth = 0
@@ -584,6 +592,8 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
             }
             contentWidth = width.toFloat() * max(pageFrames.size, 1)
             contentHeight = h
+            val a4 = com.lemon7679.note.core.PageSizePreset.A4.size
+            updateMaxZoom(min((width - margin * 2) / a4.width.toFloat(), (h - 32 * density) / a4.height.toFloat()))
             for ((_, s) in states) s.preview = s.preview?.let { it.recycle(); null }
             clampOffsets()
             updateVisible()
@@ -603,10 +613,17 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
             f
         }
         contentHeight = y + 80 * density
+        updateMaxZoom((width - margin * 2) / com.lemon7679.note.core.PageSizePreset.A4.size.width.toFloat())
         for ((_, s) in states) s.preview = s.preview?.let { it.recycle(); null }
         clampOffsets()
         updateVisible()
         invalidate()
+    }
+
+    /** [referenceScale]: what [layoutScale] would be for an A4 page on this screen. */
+    private fun updateMaxZoom(referenceScale: Float) {
+        maxZoom = BASE_MAX_ZOOM * max(1f, referenceScale / layoutScale)
+        if (zoom > maxZoom) zoom = maxZoom
     }
 
     private fun clampOffsets() {
@@ -1300,7 +1317,7 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
             if (mode == Mode.GESTURE && tapMoved) {
                 val (cx, cy, span) = centroid()
                 if (fingers.size >= 2) {
-                    zoom = (gestureStartZoom * span / gestureStartSpan).coerceIn(0.5f, 5f)
+                    zoom = (gestureStartZoom * span / gestureStartSpan).coerceIn(0.5f, maxZoom)
                     if (abs(zoom - gestureStartZoom) > 0.001f) gesturePinched = true
                     offX = cx - gestureAnchor.first * zoom
                     offY = cy - gestureAnchor.second * zoom
@@ -1487,7 +1504,7 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
 
     private fun endGesture(vx: Float, vy: Float) {
         // Fling, then render tiles at the new zoom.
-        val level = renderLevel(zoom)
+        val level = renderLevel(zoom, maxZoom)
         if (abs(level - renderZoom) > 0.001f) {
             renderZoom = level
             updateVisible()
