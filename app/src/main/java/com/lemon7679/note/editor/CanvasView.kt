@@ -581,7 +581,7 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
             // One page per screen-sized slot, side by side; each page fits its slot whole.
             val h = max(height, 1).toFloat()
             val maxPageHeight = model.document.pages.maxOfOrNull { it.size.height }?.toFloat() ?: 842f
-            layoutScale = max(min((width - margin * 2) / maxPageWidth, (h - 32 * density) / maxPageHeight), 0.1f)
+            layoutScale = max(min((width - margin * 2) / maxPageWidth, (h - 32 * density) / maxPageHeight), 0.01f)
             pageFrames = model.document.pages.mapIndexed { i, p ->
                 val pw = p.size.width.toFloat() * layoutScale
                 val ph = p.size.height.toFloat() * layoutScale
@@ -600,7 +600,7 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
             invalidate()
             return
         }
-        layoutScale = max((width - margin * 2) / maxPageWidth, 0.1f)
+        layoutScale = max((width - margin * 2) / maxPageWidth, 0.01f)
         contentWidth = width.toFloat()
         var y = 24 * density
         pageFrames = model.document.pages.map { p ->

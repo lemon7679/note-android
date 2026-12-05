@@ -286,11 +286,23 @@ object PageImageRenderer {
     fun image(page: NotebookPage, ink: InkSnapshot?, pdf: PdfHandle?, pkg: NotebookPackage?, pixelWidth: Int): Bitmap =
         image(page, pdf, pkg, pixelWidth) { bitmap, scale -> ink?.renderOver(bitmap, scale, 0f, 0f) }
 
-    private inline fun image(page: NotebookPage, pdf: PdfHandle?, pkg: NotebookPackage?, pixelWidth: Int,
+    /**
+     * Whole-page images stay under this many pixels (about 96 MB) and this side length, so a very
+     * big or very long page (custom sizes go up to 5 m) gives a smaller image instead of running
+     * out of memory.
+     */
+    const val MAX_IMAGE_PIXELS = 24_000_000f
+    const val MAX_IMAGE_SIDE = 16_384f
+
+    private inline fun image(page: NotebookPage, pdf: PdfHandle?, pkg: NotebookPackage?, requestedWidth: Int,
                              drawInk: (Bitmap, Float) -> Unit): Bitmap {
-        val scale = pixelWidth / page.size.width.toFloat()
-        val pixelHeight = maxOf(1, (page.size.height * scale).roundToInt())
-        val bitmap = Bitmap.createBitmap(maxOf(1, pixelWidth), pixelHeight, Bitmap.Config.ARGB_8888)
+        val pageW = maxOf(page.size.width.toFloat(), 1f)
+        val pageH = maxOf(page.size.height.toFloat(), 1f)
+        val scale = minOf(maxOf(requestedWidth, 1) / pageW, MAX_IMAGE_SIDE / pageW, MAX_IMAGE_SIDE / pageH,
+            kotlin.math.sqrt(MAX_IMAGE_PIXELS / (pageW * pageH)))
+        val pixelWidth = maxOf(1, (pageW * scale).roundToInt())
+        val pixelHeight = maxOf(1, (pageH * scale).roundToInt())
+        val bitmap = Bitmap.createBitmap(pixelWidth, pixelHeight, Bitmap.Config.ARGB_8888)
         drawBackground(page, pdf, bitmap, scale, 0f, 0f)
         ElementDrawing.drawImages(page.elements, pkg, bitmap, scale, 0f, 0f)
         drawInk(bitmap, scale)

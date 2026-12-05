@@ -90,8 +90,11 @@ data class PageSize(val width: Double, val height: Double) {
     val millimeterLabel: String get() = "%.0f × %.0f mm".format(java.util.Locale.ROOT, Math.round(widthMm).toDouble(), Math.round(heightMm).toDouble())
 
     companion object {
-        /** Allowed side length of a custom page, in millimeters. */
-        val CUSTOM_RANGE_MM = 50.0..1200.0
+        /**
+         * Allowed side length of a custom page, in millimeters. 5080 mm (200 in, 14400 pt) is the
+         * largest page a PDF can hold, so every custom page still exports as PDF.
+         */
+        val CUSTOM_RANGE_MM = 50.0..5080.0
 
         /** A custom page size from millimeters, each side clamped to [CUSTOM_RANGE_MM]. */
         fun millimeters(width: Double, height: Double): PageSize {

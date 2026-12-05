@@ -136,7 +136,9 @@ class StorageTest {
         assertEquals("210 × 297 mm", a4.millimeterLabel)
         val clamped = PageSize.millimeters(1.0, 5000.0)
         assertEquals(50.0, clamped.widthMm, 1e-9)
-        assertEquals(1200.0, clamped.heightMm, 1e-9)
+        assertEquals(5000.0, clamped.heightMm, 1e-9)
+        assertEquals(5080.0, PageSize.millimeters(1.0, 9000.0).heightMm, 1e-9)
+        assertEquals(14400.0, PageSize.millimeters(5080.0, 5080.0).width, 1e-6)
     }
 
     @Test fun pathsAndNames() {
