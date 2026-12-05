@@ -91,10 +91,10 @@ data class PageSize(val width: Double, val height: Double) {
 
     companion object {
         /**
-         * Allowed side length of a custom page, in millimeters. 5080 mm (200 in, 14400 pt) is the
-         * largest page a PDF can hold, so every custom page still exports as PDF.
+         * Allowed side length of a custom page, in millimeters. 5000 mm stays inside the largest
+         * page a PDF can hold (5080 mm, 200 in), so every custom page still exports as PDF.
          */
-        val CUSTOM_RANGE_MM = 50.0..5080.0
+        val CUSTOM_RANGE_MM = 50.0..5000.0
 
         /** A custom page size from millimeters, each side clamped to [CUSTOM_RANGE_MM]. */
         fun millimeters(width: Double, height: Double): PageSize {
