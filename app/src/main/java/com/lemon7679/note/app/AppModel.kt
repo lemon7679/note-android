@@ -29,11 +29,14 @@ import com.lemon7679.note.core.RemoteFileSystem
 import com.lemon7679.note.core.RemotePath
 import com.lemon7679.note.core.SyncConflict
 import com.lemon7679.note.core.SyncEngine
+import com.lemon7679.note.core.SyncMode
 import com.lemon7679.note.core.SyncOptions
 import com.lemon7679.note.core.SyncProgress
+import com.lemon7679.note.core.SyncReport
 import com.lemon7679.note.core.TrashBin
 import com.lemon7679.note.render.PdfSupport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -43,6 +46,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.File
+import java.time.Duration
 import java.time.Instant
 
 /** Library badge on document cards. */
@@ -544,7 +548,32 @@ class AppModel(val context: Context) {
     fun status(id: String): AccountSyncStatus = syncStatus[id] ?: AccountSyncStatus()
     val totalConflicts: Int get() = conflicts.values.sumOf { it.size }
 
-    fun syncAll(manual: Boolean = false) = accounts.forEach { sync(it.id, manual) }
+    fun syncAll(manual: Boolean = false, catchUp: Boolean = true) =
+        accounts.forEach { sync(it.id, manual, catchUp = catchUp) }
+
+    /**
+     * Background work (SyncWorker): syncs every account and returns when all are done.
+     * False when a sync ended in an error.
+     */
+    suspend fun syncAllAndWait(catchUp: Boolean): Boolean {
+        syncAll(catchUp = catchUp)
+        val jobs = syncJobs.values.toList()
+        try {
+            jobs.joinAll()
+        } catch (e: CancellationException) {
+            jobs.forEach { it.cancel() }   // the system took the background time back
+            throw e
+        }
+        return accounts.none { status(it.id).phase is AccountSyncStatus.Phase.Error }
+    }
+
+    /** The user opened `source`: look for news unless that just happened. */
+    fun opened(source: LibrarySource) {
+        val id = source.accountId ?: return
+        val last = status(id).lastSync
+        if (last != null && Duration.between(last, Instant.now()).seconds < 15) return
+        sync(id)
+    }
 
     /** Something changed locally in `source`; sync a few seconds later (coalesced). */
     fun localChange(source: LibrarySource) {
@@ -557,7 +586,14 @@ class AppModel(val context: Context) {
         }
     }
 
-    fun sync(id: String, manual: Boolean = false) {
+    /**
+     * Starts a sync pass unless one is running.
+     * - manual: the user asked (ignores "자동 동기화" and "Wi-Fi에서만").
+     * - full: list the whole NAS folder (default: only when the user asked). Otherwise the pass
+     *   follows the change feed and takes seconds whatever the size of the library.
+     * - catchUp: after a quick pass, also do the full one when it is due.
+     */
+    fun sync(id: String, manual: Boolean = false, full: Boolean? = null, catchUp: Boolean = true) {
         if (syncJobs[id] != null) return
         val account = account(id) ?: return
         var status = status(id)
@@ -585,16 +621,17 @@ class AppModel(val context: Context) {
         }
         syncJobs[id] = scope.launch {
             try {
-                val report = engine.run(account.options, busy, onProgress)
-                val now = Instant.now()
-                syncStatus[id] = AccountSyncStatus(
-                    if (report.errors.isEmpty()) AccountSyncStatus.Phase.Idle
-                    else AccountSyncStatus.Phase.Error("일부 파일을 동기화하지 못했습니다 (${report.errors.size}개)."),
-                    null, now, report)
-                conflicts[id] = report.conflicts
-                accounts = accounts.map { if (it.id == id) it.copy(lastSync = now) else it }
-                persistAccounts()
-                refreshLibrary()
+                val mode = if (full ?: manual) SyncMode.FULL else SyncMode.QUICK
+                val report = engine.run(account.options, busy, mode, onProgress)
+                // News from the other devices is in. Changes made outside the app (File Station,
+                // a PC…) only show in a full listing, which follows when it is due.
+                val last = engine.lastFullScan
+                val fullScanDue = catchUp && !report.fullScan &&
+                    (last == null || Duration.between(last, Instant.now()) > FULL_SCAN_INTERVAL)
+                finishedPass(id, report, more = fullScanDue)
+                if (fullScanDue) {
+                    finishedPass(id, engine.run(account.options, busy, SyncMode.FULL, onProgress), more = false)
+                }
             } catch (e: CancellationException) {
                 syncStatus[id]?.let { syncStatus[id] = it.copy(phase = AccountSyncStatus.Phase.Idle) }
             } catch (e: Exception) {
@@ -608,12 +645,26 @@ class AppModel(val context: Context) {
         }
     }
 
+    private fun finishedPass(id: String, report: SyncReport, more: Boolean) {
+        val now = Instant.now()
+        val phase = when {
+            more -> AccountSyncStatus.Phase.Syncing
+            report.errors.isEmpty() -> AccountSyncStatus.Phase.Idle
+            else -> AccountSyncStatus.Phase.Error("일부 파일을 동기화하지 못했습니다 (${report.errors.size}개).")
+        }
+        syncStatus[id] = AccountSyncStatus(phase, null, now, report)
+        conflicts[id] = report.conflicts
+        accounts = accounts.map { if (it.id == id) it.copy(lastSync = now) else it }
+        persistAccounts()
+        refreshLibrary()
+    }
+
     fun resolve(conflict: SyncConflict, id: String, resolution: ConflictResolution) {
         val engine = engine(id) ?: return
         conflicts[id] = conflicts[id].orEmpty().filter { it.path != conflict.path }
         scope.launch {
             engine.resolve(conflict.path, resolution)
-            sync(id, manual = true)
+            sync(id, manual = true, full = false)
         }
     }
 
@@ -632,7 +683,7 @@ class AppModel(val context: Context) {
         periodic?.cancel()
         periodic = scope.launch {
             while (isActive) {
-                delay(300_000)
+                delay(60_000)   // a pass with no news is one small request
                 syncAll()
             }
         }
@@ -641,12 +692,22 @@ class AppModel(val context: Context) {
     /**
      * Android cuts the network of apps in the background (most aggressively on Samsung), so a sync
      * started here dies mid-transfer ("Software caused connection abort"). Edits are already saved
-     * locally; they go up on the next start, return to the foreground or edit.
+     * locally; SyncWorker uploads them (WorkManager jobs keep their network) and keeps looking
+     * for news every 15 minutes while the app is away.
      */
     fun enteredBackground() {
         periodic?.cancel()
         periodic = null
         scheduled.values.forEach { it.cancel() }
         scheduled.clear()
+        if (accounts.any { it.options.autoSync }) SyncWorker.syncSoon(context)
+    }
+
+    companion object {
+        /**
+         * An automatic sync lists the whole NAS folder at most this often; in between it follows
+         * the change feed (see SyncMode).
+         */
+        val FULL_SCAN_INTERVAL: Duration = Duration.ofHours(1)
     }
 }

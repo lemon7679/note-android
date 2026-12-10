@@ -87,16 +87,7 @@ class WebDavClient(
                 depthInfinitySupported = false
             }
         }
-        val out = ArrayList<RemoteItem>()
-        val queue = ArrayDeque(listOf(dir))
-        while (queue.isNotEmpty()) {
-            coroutineContext.ensureActive()
-            for (item in list(queue.removeFirst())) {
-                out.add(item)
-                if (item.isDirectory) queue.add(item.path)
-            }
-        }
-        return out
+        return listTree(dir)
     }
 
     override suspend fun stat(path: String): RemoteItem? {

@@ -1,11 +1,15 @@
 package com.lemon7679.note.core
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.IOException
 import java.time.Instant
-import kotlin.coroutines.coroutineContext
 
 /** A file or folder on a NAS. Paths are absolute on the server ("/home/Notes/a.pdf"). */
 @Serializable
@@ -80,19 +84,31 @@ interface RemoteFileSystem {
     /** Immediate children of a folder. */
     suspend fun list(path: String): List<RemoteItem>
 
-    /** Everything below a folder (default: breadth-first `list`). */
-    suspend fun listRecursive(path: String): List<RemoteItem> {
+    /** Everything below a folder (default: `listTree`). */
+    suspend fun listRecursive(path: String): List<RemoteItem> = listTree(path)
+
+    /**
+     * Everything below a folder, one `list` per folder, a few folders at a time
+     * (a library of notebooks is hundreds of small folders).
+     */
+    suspend fun listTree(path: String, concurrency: Int = 4): List<RemoteItem> = coroutineScope {
         val out = ArrayList<RemoteItem>()
-        val queue = ArrayDeque(listOf(RemotePath.normalize(path)))
-        while (queue.isNotEmpty()) {
-            coroutineContext.ensureActive()
-            for (item in list(queue.removeFirst())) {
-                if (FileNaming.isIgnored(item.name)) continue
-                out.add(item)
-                if (item.isDirectory) queue.add(item.path)
+        val gate = Semaphore(concurrency)
+        var level = listOf(RemotePath.normalize(path))
+        while (level.isNotEmpty()) {
+            ensureActive()
+            val listed = level.map { dir -> async { gate.withPermit { list(dir) } } }.awaitAll()
+            val next = ArrayList<String>()
+            for (items in listed) {
+                for (item in items) {
+                    if (FileNaming.isIgnored(item.name)) continue
+                    out.add(item)
+                    if (item.isDirectory) next.add(item.path)
+                }
             }
+            level = next
         }
-        return out
+        out
     }
 
     /** null when nothing exists at `path`. */

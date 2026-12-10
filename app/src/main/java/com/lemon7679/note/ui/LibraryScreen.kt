@@ -181,6 +181,7 @@ fun LibraryView(
         if (query.isNotBlank()) searchResults = app.search(query.trim(), source).filter { it.kind != LibraryItemKind.FOLDER }
     }
     LaunchedEffect(location, app.libraryRevision, app.settings.librarySort) { reload() }
+    LaunchedEffect(source) { app.opened(source) }
     LaunchedEffect(query) {
         searchResults = if (query.isBlank()) null else app.search(query.trim(), source).filter { it.kind != LibraryItemKind.FOLDER }
     }
