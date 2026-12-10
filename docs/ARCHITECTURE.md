@@ -105,5 +105,13 @@ NAS 계정:  files/Note/Mirrors/<계정 ID>/       ⇄  NAS의 노트 폴더
 
 - `SyncPlanner`(순수 함수)와 `SyncEngine`은 iPad 코드를 그대로 옮겼습니다. Swift actor 대신 `Mutex`로 한 계정의
   작업을 직렬화하고, 전송은 `Dispatchers.IO`에서 합니다. 단위 테스트가 iPad와 같은 시나리오를 검사합니다.
+  상태 읽기(자리 표시자 · 충돌 목록)는 잠금을 기다리지 않으므로 동기화 중에도 목록이 바로 뜹니다.
+- **빠른 동기화**: 기기마다 NAS의 `<노트 폴더>/.note-sync/<기기 ID>.json`에 자기가 바꾼 경로를 적고
+  (`ChangeJournal`, iPad와 같은 형식), 다른 기기는 그 기록에 적힌 경로만 확인해 상태 파일의 NAS 스냅숏을 고친 뒤
+  같은 `SyncPlanner`에 넘깁니다(`SyncMode.QUICK`, 바뀐 것이 없으면 요청 1회). 스냅숏이 없거나 기록이 끊기면
+  전체 나열(`SyncMode.FULL`, 폴더 4개씩 동시에)로 바뀌고, NAS에 덮어쓰거나 지우기 전에는 스냅숏이 맞는지 확인합니다.
+  자동 동기화는 한 시간에 한 번 전체 확인을 이어서 하며, "지금 동기화"는 항상 전체입니다. 자세한 설명은 note-ipad 문서.
+- **백그라운드 동기화**: `SyncWorker`(WorkManager, 네트워크 제약) — 앱을 나갈 때 한 번(남은 편집 올리기),
+  이후 15분마다. 앱이 켜져 있을 때는 실행 · 복귀, NAS 보관함을 열 때, 편집 3초 뒤, 1분마다.
 - 파일 형식 호환: 날짜는 소수점 없는 ISO 8601, id는 대문자 UUID, nil은 생략 — Swift `JSONEncoder`/`JSONDecoder`와
   서로 읽고 쓸 수 있습니다(`IpadCompatibilityTest`). 충돌 사본 이름의 기기 이름은 `Build.MODEL`입니다.
