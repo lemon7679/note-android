@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.expandVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -104,6 +105,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -163,6 +165,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Loads a notebook and shows the editor (or why it could not be opened). The workspace keeps
@@ -809,6 +812,7 @@ private fun PenSettings(model: EditorModel) {
                 LabeledSlider("굵기", "%.1fpt · %.2fmm".format(t.penWidth, t.penWidth / 72 * 25.4), t.penWidth.toFloat(), 0.3f..10f) { v ->
                     model.updateTools { it.withWidth(v.toDouble(), it.penWidthIndex) }
                 }
+                PressureSettings(model)
                 LabeledSlider("글씨 보정", if (t.correction == 0.0) "끔" else "${(t.correction * 100).toInt()}%", t.correction.toFloat(), 0f..1f) { v ->
                     model.updateTools { it.copy(correction = v.toDouble()) }
                 }
@@ -819,6 +823,77 @@ private fun PenSettings(model: EditorModel) {
                 OptionToggle("그리고 멈추면 도형으로", t.snapShapes) { v -> model.updateTools { it.copy(snapShapes = v) } }
             }
         }
+    }
+}
+
+/** 필압: how much the line swells with pressure, per pen kind. */
+@Composable
+private fun PressureSettings(model: EditorModel) {
+    val c = NoteTheme.colors
+    val t = model.tools
+    val p = t.pressure
+    val width = t.penWidth
+    fun detail(scale: Double) = "%d%% · %.2fmm".format((scale * 100).roundToInt(), width * scale / 72 * 25.4)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel("필압", Modifier.weight(1f))
+            if (p != PenPressure.standard(t.pen)) {
+                TextButton({ model.updateTools { it.withPressure(PenPressure.standard(it.pen)) } },
+                    contentPadding = PaddingValues(horizontal = 6.dp)) { Text("기본값", color = c.accent) }
+            }
+        }
+        PressurePreview(p, width, hexColor(t.penColor),
+            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(NoteTheme.Radius.control)).background(c.fieldFill))
+        Row {
+            Text("약하게", style = NoteTheme.Fonts.caption, color = c.textSecondary, modifier = Modifier.weight(1f))
+            Text("세게", style = NoteTheme.Fonts.caption, color = c.textSecondary)
+        }
+        OptionToggle("필압으로 굵기 조절", p.enabled) { v -> model.updateTools { it.withPressure(it.pressure.copy(enabled = v)) } }
+        if (p.enabled) {
+            LabeledSlider("최소 굵기", detail(p.minScale), p.minScale.toFloat(), PenPressure.MIN_LOW.toFloat()..1f) { v ->
+                model.updateTools { it.withPressure(it.pressure.copy(minScale = v.toDouble())) }
+            }
+            LabeledSlider("최대 굵기", detail(p.maxScale), p.maxScale.toFloat(), 1f..PenPressure.MAX_HIGH.toFloat()) { v ->
+                model.updateTools { it.withPressure(it.pressure.copy(maxScale = v.toDouble())) }
+            }
+            LabeledSlider("민감도", "${(p.sensitivity * 100).roundToInt()}%", p.sensitivity.toFloat(), 0f..1f) { v ->
+                model.updateTools { it.withPressure(it.pressure.copy(sensitivity = v.toDouble())) }
+            }
+            Text("최소·최대 굵기는 가장 약하게, 가장 세게 눌렀을 때의 굵기입니다. 민감도를 높이면 살짝만 눌러도 굵어지고, 낮추면 꾹 눌러야 굵어집니다.",
+                style = NoteTheme.Fonts.caption, color = c.textSecondary)
+        } else {
+            Text("필압과 상관없이 일정한 굵기로 씁니다.", style = NoteTheme.Fonts.caption, color = c.textSecondary)
+        }
+    }
+}
+
+/** A sample line pressed harder from left to right, drawn with the current 필압 settings. */
+@Composable
+private fun PressurePreview(pressure: PenPressure, width: Double, color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        // Page points are shown magnified so thin pens stay readable; very thick ones are fitted.
+        val thickest = maxOf(width * maxOf(pressure.scaleAt(1.0), pressure.scaleAt(0.0)), 0.01)
+        val zoom = minOf(3.0 * density, size.height / thickest)
+        val steps = 48
+        val inset = minOf((thickest * zoom / 2).toFloat(), size.height / 2)
+        val span = maxOf(size.width - inset * 2, 1f)
+        val xs = FloatArray(steps + 1)
+        val ys = FloatArray(steps + 1)
+        val half = FloatArray(steps + 1)
+        for (i in 0..steps) {
+            val u = i.toDouble() / steps
+            xs[i] = inset + span * u.toFloat()
+            ys[i] = size.height / 2 + sin(u * Math.PI * 2).toFloat() * minOf(4 * density, size.height / 8)
+            half[i] = maxOf((width * pressure.scaleAt(u) * zoom / 2).toFloat(), 0.5f)
+        }
+        val path = Path()
+        path.moveTo(xs[0], ys[0] - half[0])
+        for (i in 1..steps) path.lineTo(xs[i], ys[i] - half[i])
+        for (i in steps downTo 0) path.lineTo(xs[i], ys[i] + half[i])
+        path.close()
+        drawPath(path, color)
+        drawCircle(color, half[0], Offset(xs[0], ys[0]))
+        drawCircle(color, half[steps], Offset(xs[steps], ys[steps]))
     }
 }
 

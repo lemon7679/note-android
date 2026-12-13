@@ -20,6 +20,10 @@ enum class BrushKind(val raw: Int) {
     }
 }
 
+/** The built-in pressure width range (min, max multiples of the pen width) of a pen kind. */
+val BrushKind.defaultPressureWidth: Pair<Float, Float>
+    get() = InkNative.brushDefaultPressureWidth(raw)?.takeIf { it.size >= 2 }?.let { it[0] to it[1] } ?: (1f to 1f)
+
 enum class StabilizerMode(val raw: Int) { NONE(0), PULLED_STRING(1), MOVING_AVERAGE(2) }
 
 enum class EraserMode(val raw: Int) { STROKE(0), PRECISE(1) }
@@ -109,6 +113,12 @@ class StrokeBuilder(kind: BrushKind) {
     fun setStabilizer(mode: StabilizerMode, amount: Float) = InkNative.builderSetStabilizer(handle, mode.raw, amount)
     fun setPressureCurve(c1x: Float, c1y: Float, c2x: Float, c2y: Float) =
         InkNative.builderSetPressureCurve(handle, c1x, c1y, c2x, c2y)
+
+    /** 필압 굵기 범위: width at the lightest touch / hardest press, as multiples of the pen width. Reset by [setBrush]. */
+    fun setPressureWidth(min: Float, max: Float) = InkNative.builderSetPressureWidth(handle, min, max)
+
+    /** 필압 민감도 0…1 (0.5 = neutral; higher = thick with a lighter hand). */
+    fun setPressureSensitivity(sensitivity: Float) = InkNative.builderSetPressureSensitivity(handle, sensitivity)
 
     fun setSnapOnHold(enabled: Boolean) = InkNative.builderSetSnapOnHold(handle, enabled)
     fun setBuiltinPrediction(enabled: Boolean) = InkNative.builderSetBuiltinPrediction(handle, enabled)
@@ -339,6 +349,9 @@ object InkNative {
     @JvmStatic external fun builderSetOpacity(b: Long, o: Float)
     @JvmStatic external fun builderSetStabilizer(b: Long, mode: Int, amount: Float)
     @JvmStatic external fun builderSetPressureCurve(b: Long, c1x: Float, c1y: Float, c2x: Float, c2y: Float)
+    @JvmStatic external fun builderSetPressureWidth(b: Long, min: Float, max: Float)
+    @JvmStatic external fun builderSetPressureSensitivity(b: Long, s: Float)
+    @JvmStatic external fun brushDefaultPressureWidth(kind: Int): FloatArray?
     @JvmStatic external fun builderSetSnapOnHold(b: Long, on: Boolean)
     @JvmStatic external fun builderSetBuiltinPrediction(b: Long, on: Boolean)
     @JvmStatic external fun builderSetViewScale(b: Long, s: Float)

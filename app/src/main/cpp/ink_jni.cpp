@@ -127,6 +127,19 @@ JNIEXPORT void FN(builderSetStabilizer)(JNIEnv*, jclass, jlong b, jint mode, jfl
 JNIEXPORT void FN(builderSetPressureCurve)(JNIEnv*, jclass, jlong b, jfloat c1x, jfloat c1y, jfloat c2x, jfloat c2y) {
   ink_builder_set_pressure_curve(B(b), c1x, c1y, c2x, c2y);
 }
+JNIEXPORT void FN(builderSetPressureWidth)(JNIEnv*, jclass, jlong b, jfloat minScale, jfloat maxScale) {
+  ink_builder_set_pressure_width(B(b), minScale, maxScale);
+}
+JNIEXPORT void FN(builderSetPressureSensitivity)(JNIEnv*, jclass, jlong b, jfloat s) {
+  ink_builder_set_pressure_sensitivity(B(b), s);
+}
+JNIEXPORT jfloatArray FN(brushDefaultPressureWidth)(JNIEnv* env, jclass, jint kind) {
+  jfloat v[2] = {1.0f, 1.0f};
+  ink_brush_default_pressure_width(static_cast<InkBrushKind>(kind), &v[0], &v[1]);
+  jfloatArray out = env->NewFloatArray(2);
+  if (out) env->SetFloatArrayRegion(out, 0, 2, v);
+  return out;
+}
 JNIEXPORT void FN(builderSetSnapOnHold)(JNIEnv*, jclass, jlong b, jboolean on) { ink_builder_set_snap_on_hold(B(b), on); }
 JNIEXPORT void FN(builderSetBuiltinPrediction)(JNIEnv*, jclass, jlong b, jboolean on) {
   ink_builder_set_builtin_prediction(B(b), on);

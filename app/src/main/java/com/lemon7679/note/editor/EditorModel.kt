@@ -23,6 +23,7 @@ import com.lemon7679.note.core.PaperTemplate
 import com.lemon7679.note.core.RemotePath
 import com.lemon7679.note.core.newId
 import com.lemon7679.note.ink.BrushKind
+import com.lemon7679.note.ink.defaultPressureWidth
 import com.lemon7679.note.ink.EraserMode
 import com.lemon7679.note.ink.InkPage
 import com.lemon7679.note.ink.InkRGBA
@@ -78,6 +79,37 @@ val BrushKind.defaultWidths: List<Double>
         BrushKind.HIGHLIGHTER -> listOf(8.0, 12.0, 18.0)
     }
 
+/** 필압 (pressure) settings of one pen kind. */
+@Serializable
+data class PenPressure(
+    /** Off = the line keeps one width whatever the pressure. */
+    val enabled: Boolean = true,
+    /** Width at the lightest touch, as a multiple of the pen width (0.05…1). */
+    val minScale: Double = 1.0,
+    /** Width at the hardest press, as a multiple of the pen width (1…3). */
+    val maxScale: Double = 1.0,
+    /** 0…1; 0.5 = neutral, higher = thick with a lighter hand. */
+    val sensitivity: Double = 0.5,
+) {
+    /** Exponent applied to the stylus pressure (the engine uses the same formula). */
+    val gamma: Double get() = Math.pow(3.0, 1 - 2 * sensitivity.coerceIn(0.0, 1.0))
+
+    /** Width multiplier at a normalized pressure 0…1 (for the preview). */
+    fun scaleAt(pressure: Double): Double =
+        if (!enabled) 1.0 else minScale + (maxScale - minScale) * Math.pow(pressure.coerceIn(0.0, 1.0), gamma)
+
+    companion object {
+        const val MIN_LOW = 0.05
+        const val MAX_HIGH = 3.0
+
+        /** The pen's built-in feel (from the engine's presets). */
+        fun standard(kind: BrushKind): PenPressure {
+            val (lo, hi) = kind.defaultPressureWidth
+            return PenPressure(minScale = lo.toDouble().coerceIn(MIN_LOW, 1.0), maxScale = hi.toDouble().coerceIn(1.0, MAX_HIGH))
+        }
+    }
+}
+
 /** The tool palette, shared by all notebooks. Same fields and defaults as the iPad app. */
 @Serializable
 data class ToolState(
@@ -105,7 +137,15 @@ data class ToolState(
     val stabilizer: Double = 0.0,
     /** Colors picked with the custom color picker (most recent first). */
     val customColors: List<String> = emptyList(),
+    /** 필압 settings per pen kind; pens not listed use their built-in feel. */
+    val penPressure: Map<Int, PenPressure> = emptyMap(),
 ) {
+    /** 필압 settings of the selected pen. */
+    val pressure: PenPressure get() = penPressure[penKind] ?: PenPressure.standard(pen)
+
+    fun withPressure(p: PenPressure): ToolState =
+        copy(penPressure = if (p == PenPressure.standard(pen)) penPressure - penKind else penPressure + (penKind to p))
+
     val pen: BrushKind get() = BrushKind.of(penKind)
     val eraserMode: EraserMode get() = if (eraserPrecise) EraserMode.PRECISE else EraserMode.STROKE
     val currentPenWidths: List<Double> get() = penWidths[penKind] ?: pen.defaultWidths
@@ -134,6 +174,9 @@ data class ToolState(
             builder.setBrush(pen, InkRGBA.hex(penColor), penWidth.toFloat())
             builder.setSnapOnHold(snapShapes)
             builder.setCorrection(correction.toFloat())
+            val p = pressure
+            if (p.enabled) builder.setPressureWidth(p.minScale.toFloat(), p.maxScale.toFloat()) else builder.setPressureWidth(1f, 1f)
+            builder.setPressureSensitivity(p.sensitivity.toFloat())
         }
         builder.setStabilizer(if (stabilizer > 0) StabilizerMode.MOVING_AVERAGE else StabilizerMode.NONE, stabilizer.toFloat())
         builder.setViewScale(viewScale)
