@@ -148,12 +148,14 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
     private val workers = TileWorkers()
 
     // Interaction
-    private enum class Mode { IDLE, DRAWING, ERASING, LASSO, MOVING, SCALING, LASER, TAP, ELEMENT, GESTURE }
+    private enum class Mode { IDLE, WAITING, DRAWING, ERASING, LASSO, MOVING, SCALING, LASER, TAP, ELEMENT, GESTURE }
 
     private var mode = Mode.IDLE
     private var activePointer = -1
     private var activePage: PageState? = null
     private var drawStart = 0L
+    /** [Mode.WAITING]: the pen touches the screen more lightly than the minimum input pressure; this tool starts once it presses harder. */
+    private var waitingTool = EditorTool.PEN
     private var erased = false
     private var eraserPoint: Pair<Float, Float>? = null
     private val lasso = ArrayList<Pair<Float, Float>>()
@@ -772,6 +774,52 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
                 scheduleFrame()
             }
         }
+        drawHoverCursor(canvas)
+    }
+
+    /**
+     * Where the pen will land, while it hovers (or rests on the screen more lightly than the
+     * minimum input pressure): a dot the size of the pen tip, or the eraser's circle.
+     */
+    private fun drawHoverCursor(canvas: Canvas) {
+        if (!settings.hoverPreview) return
+        val waiting = mode == Mode.WAITING
+        if (!waiting && !(hovering && mode == Mode.IDLE)) return
+        val (x, y) = hoverPoint ?: return
+        val tool = if (waiting) waitingTool else if (hoverEraser) EditorTool.ERASER else tools.tool
+        val k = layoutScale * zoom   // view px per page unit
+        decoration.pathEffect = null
+        when (tool) {
+            EditorTool.PEN, EditorTool.HIGHLIGHTER -> {
+                val highlighter = tool == EditorTool.HIGHLIGHTER
+                val width = if (highlighter) tools.highlighterWidth else tools.penWidth
+                val color = Color.parseColor(if (highlighter) tools.highlighterColor else tools.penColor)
+                val r = max(width.toFloat() * k / 2, 1.5f * density)
+                decoration.style = Paint.Style.FILL
+                decoration.color = (color and 0x00FFFFFF) or ((if (highlighter) 0x70 else 0xB0) shl 24)
+                canvas.drawCircle(x, y, r, decoration)
+                // A thin ring keeps a light color visible on white paper (and a dark one on black).
+                decoration.style = Paint.Style.STROKE
+                decoration.strokeWidth = 1f * density
+                decoration.color = Color.argb(110, 128, 128, 128)
+                canvas.drawCircle(x, y, r + 0.5f * density, decoration)
+            }
+            EditorTool.ERASER -> {
+                val r = tools.eraserSize.toFloat() * density / 2
+                decoration.style = Paint.Style.FILL
+                decoration.color = Color.argb(100, 255, 255, 255)
+                canvas.drawCircle(x, y, r, decoration)
+                decoration.style = Paint.Style.STROKE
+                decoration.strokeWidth = 1f * density
+                decoration.color = Color.DKGRAY
+                canvas.drawCircle(x, y, r, decoration)
+            }
+            else -> {
+                decoration.style = Paint.Style.FILL
+                decoration.color = if (tool == EditorTool.LASER) Color.argb(200, 255, 59, 48) else (accent and 0x00FFFFFF) or (0xB0 shl 24)
+                canvas.drawCircle(x, y, 2.5f * density, decoration)
+            }
+        }
     }
 
     private fun drawTile(canvas: Canvas, vr: RectF, t: Tile, scale: Float, w: Int, h: Int, k: Float) {
@@ -1021,6 +1069,10 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
     /** The pen touched the screen while the button was held (an erase, not a click). */
     private var stylusButtonUsed = false
     private var hoverPoint: Pair<Float, Float>? = null
+    /** The pen is hovering over this view (not touching it). */
+    private var hovering = false
+    /** The hovering pen would erase (eraser end, or the side button held). */
+    private var hoverEraser = false
 
     private val stylusKeyListener = View.OnUnhandledKeyEventListener { _, event -> onStylusKey(event) }
 
@@ -1056,9 +1108,13 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
         if (e.pointerCount == 0 || !isStylus(e, 0)) return
         if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
             hoverPoint = null
+            hovering = false
         } else {
             hoverPoint = e.x to e.y
+            if (e.actionMasked == MotionEvent.ACTION_HOVER_ENTER || e.actionMasked == MotionEvent.ACTION_HOVER_MOVE) hovering = true
+            hoverEraser = isEraserInput(e, 0)
         }
+        if (settings.hoverPreview) invalidate()
         val pressed = (e.buttonState and stylusButtons) != 0
         if (pressed && !stylusButtonDown) {
             stylusButtonDown = true
@@ -1107,14 +1163,15 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
         val pressure = if (h < 0) e.getPressure(i) else e.getHistoricalPressure(i, h)
         val tilt = if (h < 0) e.getAxisValue(MotionEvent.AXIS_TILT, i) else e.getHistoricalAxisValue(MotionEvent.AXIS_TILT, i, h)
         val orientation = if (h < 0) e.getOrientation(i) else e.getHistoricalOrientation(i, h)
-        return PenSample(x, y, pressure.coerceIn(0f, 1f), (Math.PI / 2 - tilt).toFloat().coerceIn(0.1f, (Math.PI / 2).toFloat()),
+        return PenSample(x, y, settings.inputPressure(pressure), (Math.PI / 2 - tilt).toFloat().coerceIn(0.1f, (Math.PI / 2).toFloat()),
             (orientation - Math.PI / 2).toFloat(), t, isStylus = true)
     }
 
-    private fun feed(e: MotionEvent, i: Int, s: PageState) {
+    /** Adds the event's samples to the stroke, from history index [from] on. */
+    private fun feed(e: MotionEvent, i: Int, s: PageState, from: Int = 0) {
         val frame = frameOf(s.page.id) ?: return
         val samples = ArrayList<PenSample>(e.historySize + 1)
-        for (h in 0 until e.historySize) samples += sample(e, i, frame, h)
+        for (h in from until e.historySize) samples += sample(e, i, frame, h)
         samples += sample(e, i, frame)
         builder.add(samples)
         for (p in samples) strokePoints += p.x to p.y
@@ -1129,6 +1186,7 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
                 if ((e.buttonState and stylusButtons) != 0) stylusButtonDown = true
                 if (stylusButtonDown) stylusButtonUsed = true
                 if (e.actionMasked != MotionEvent.ACTION_UP) hoverPoint = e.getX(k) to e.getY(k)
+                hovering = false
             }
         }
         when (e.actionMasked) {
@@ -1233,28 +1291,17 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
         activePage = s
         val (px, py) = toPage(frame, vx, vy)
         when (tool) {
-            EditorTool.PEN, EditorTool.HIGHLIGHTER -> {
-                mode = Mode.DRAWING
-                drawStart = e.eventTime
-                tools.configure(builder, layoutScale * zoom)
-                builder.setShapeConstraint(fingers.isNotEmpty())
-                s.clearOverlay()
-                s.overlayMultiply = tool == EditorTool.HIGHLIGHTER
-                // Multiply (highlighter) needs the page under it: that stays on the in-view overlay.
-                gpuLive = settings.gpuRendering && liveLayerAllowed && liveLayer?.ready == true && !builder.blendsMultiply
-                val first = sample(e, i, frame)
-                strokePoints.clear()
-                strokePoints += first.x to first.y
-                builder.begin(first)
-                scheduleFrame()
-            }
-            EditorTool.ERASER -> {
-                mode = Mode.ERASING
-                erased = false
-                val radius = tools.eraserSize.toFloat() * density / 2 / (layoutScale * zoom)
-                s.ink.eraseBegin(tools.eraserMode, radius, tools.eraseHighlighterOnly, px, py)
-                eraserPoint = px to py
-                invalidate()
+            EditorTool.PEN, EditorTool.HIGHLIGHTER, EditorTool.ERASER -> {
+                if (isStylus(e, i) && !settings.pressed(e.getPressure(i))) {
+                    // Too light a touch (최소 입력 압력): nothing is written until the pen presses harder.
+                    mode = Mode.WAITING
+                    waitingTool = tool
+                    invalidate()
+                } else if (tool == EditorTool.ERASER) {
+                    beginErasing(s, px, py)
+                } else {
+                    beginDrawing(s, tool, sample(e, i, frame), e.eventTime)
+                }
             }
             EditorTool.LASSO -> {
                 val element = elementAt(s.page, px, py)
@@ -1273,6 +1320,54 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
             }
             EditorTool.LASER -> Unit
         }
+    }
+
+    private fun beginDrawing(s: PageState, tool: EditorTool, first: PenSample, time: Long) {
+        mode = Mode.DRAWING
+        drawStart = time
+        tools.configure(builder, layoutScale * zoom)
+        builder.setShapeConstraint(fingers.isNotEmpty())
+        s.clearOverlay()
+        s.overlayMultiply = tool == EditorTool.HIGHLIGHTER
+        // Multiply (highlighter) needs the page under it: that stays on the in-view overlay.
+        gpuLive = settings.gpuRendering && liveLayerAllowed && liveLayer?.ready == true && !builder.blendsMultiply
+        strokePoints.clear()
+        strokePoints += first.x to first.y
+        builder.begin(first)
+        scheduleFrame()
+    }
+
+    private fun beginErasing(s: PageState, px: Float, py: Float) {
+        mode = Mode.ERASING
+        erased = false
+        val radius = tools.eraserSize.toFloat() * density / 2 / (layoutScale * zoom)
+        s.ink.eraseBegin(tools.eraserMode, radius, tools.eraseHighlighterOnly, px, py)
+        eraserPoint = px to py
+        invalidate()
+    }
+
+    /**
+     * [Mode.WAITING]: starts the waiting tool at the event's first sample that presses hard
+     * enough. Returns the history index the rest of the event continues from, or null while
+     * the pen is still too light.
+     */
+    private fun beginWhenPressed(e: MotionEvent, i: Int, s: PageState): Int? {
+        val frame = frameOf(s.page.id) ?: return null
+        var h = 0
+        while (h < e.historySize && !settings.pressed(e.getHistoricalPressure(i, h))) h++
+        val current = h == e.historySize
+        if (current && !settings.pressed(e.getPressure(i))) {
+            invalidate()   // the cursor follows the pen
+            return null
+        }
+        if (waitingTool == EditorTool.ERASER) {
+            val (x, y) = if (current) toPage(frame, e.getX(i), e.getY(i)) else toPage(frame, e.getHistoricalX(i, h), e.getHistoricalY(i, h))
+            beginErasing(s, x, y)
+        } else {
+            beginDrawing(s, waitingTool, if (current) sample(e, i, frame) else sample(e, i, frame, h),
+                if (current) e.eventTime else e.getHistoricalEventTime(h))
+        }
+        return h + 1
     }
 
     private fun startElementDrag(element: PageElement, px: Float, py: Float, vx: Float, vy: Float) {
@@ -1334,16 +1429,19 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
         val i = e.findPointerIndex(activePointer)
         if (i < 0) return
         val s = activePage
+        // Samples before `from` were below the minimum input pressure (the stroke starts after them).
+        var from = 0
+        if (mode == Mode.WAITING) from = beginWhenPressed(e, i, s ?: return) ?: return
         when (mode) {
             Mode.LASER -> {
                 for (h in 0 until e.historySize) laser += Triple(e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalEventTime(h))
                 laser += Triple(e.getX(i), e.getY(i), e.eventTime)
                 scheduleFrame()
             }
-            Mode.DRAWING -> if (s != null) feed(e, i, s)
+            Mode.DRAWING -> if (s != null) feed(e, i, s, from)
             Mode.ERASING -> if (s != null) {
                 val frame = frameOf(s.page.id) ?: return
-                for (h in 0 until e.historySize) {
+                for (h in from until e.historySize) {
                     val (x, y) = toPage(frame, e.getHistoricalX(i, h), e.getHistoricalY(i, h))
                     if (s.ink.eraseMove(x, y)) erased = true
                 }

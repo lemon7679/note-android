@@ -55,6 +55,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -79,6 +81,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.lemon7679.note.app.AccountSyncStatus
 import com.lemon7679.note.app.AppModel
+import com.lemon7679.note.app.AppSettings
 import com.lemon7679.note.app.LibraryLocation
 import com.lemon7679.note.app.LibraryRef
 import com.lemon7679.note.app.LibrarySource
@@ -101,6 +104,7 @@ import com.lemon7679.note.core.SyncConflict
 import com.lemon7679.note.core.SyncOptions
 import com.lemon7679.note.core.TrashBin
 import com.lemon7679.note.ink.InkPage
+import kotlin.math.roundToInt
 
 /** Sheet container: a centered card on tablets, full screen on phones (design: sheet radius 20). */
 @Composable
@@ -648,6 +652,25 @@ fun SettingsScreen(app: AppModel, onEditAccount: (NasAccount) -> Unit, onDismiss
                 CardDivider()
                 Box(Modifier.padding(horizontal = 16.dp)) {
                     OptionToggle("낙서로 지우기", s.scribbleToErase, "펜으로 글씨 위를 여러 번 왔다 갔다 문지르면 그 아래 필기가 지워집니다.") { v -> app.updateSettings { it.copy(scribbleToErase = v) } }
+                }
+                CardDivider()
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    OptionToggle("펜 위치 미리 보기", s.hoverPreview, "펜을 화면 가까이 띄우면 닿을 자리에 펜 굵기만 한 점(지우개는 지우개 크기의 원)이 보입니다.") { v ->
+                        app.updateSettings { it.copy(hoverPreview = v) }
+                    }
+                }
+                CardDivider()
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("최소 입력 압력", style = NoteTheme.Fonts.body, color = c.textPrimary, modifier = Modifier.weight(1f))
+                        Text(if (s.minPressure <= 0.0) "끔" else "${(s.minPressure * 100).roundToInt()}%", style = NoteTheme.Fonts.body, color = c.textSecondary)
+                    }
+                    Slider(s.minPressure.toFloat(), { v -> app.updateSettings { it.copy(minPressure = (v * 100).roundToInt() / 100.0) } },
+                        valueRange = 0f..AppSettings.MAX_MIN_PRESSURE.toFloat(),
+                        colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent))
+                    Text("펜을 이보다 약하게 대면 써지지 않습니다 (펜·형광펜·지우개). 펜이 살짝 스치기만 해도 점이나 선이 생기면 조금씩 올려 보세요. " +
+                        "이 압력을 넘는 순간부터 가장 가는 굵기로 써지기 시작합니다.",
+                        style = NoteTheme.Fonts.caption, color = c.textSecondary)
                 }
                 CardDivider()
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

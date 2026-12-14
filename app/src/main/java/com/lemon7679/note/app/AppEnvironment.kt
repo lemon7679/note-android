@@ -108,6 +108,10 @@ data class AppSettings(
     val tapGesturesUndo: Boolean = true,
     /** 낙서로 지우기: scribbling back and forth over ink with the pen erases it. */
     val scribbleToErase: Boolean = true,
+    /** Show where the pen will land (a dot the size of the pen tip) while it hovers over the page. */
+    val hoverPreview: Boolean = true,
+    /** 최소 입력 압력 0…[MAX_MIN_PRESSURE]: the stylus writes only once it presses at least this hard (0 = any touch). */
+    val minPressure: Double = 0.0,
     /** Stylus button click while hovering (holding it while drawing always erases). */
     val stylusButtonAction: StylusButtonAction = StylusButtonAction.WHEEL,
     /** Continuous vertical scroll or sideways page turning. */
@@ -123,6 +127,19 @@ data class AppSettings(
 ) {
     val defaultPageSize: PageSize get() = if (defaultLandscape) defaultSize.size.landscape else defaultSize.size.portrait
     val defaultPaper: PaperStyle get() = PaperStyle(defaultTemplate, defaultPaperColor)
+
+    /** The stylus presses hard enough to write. */
+    fun pressed(pressure: Float): Boolean = minPressure <= 0 || pressure >= minPressure
+
+    /** Stylus pressure with the part under [minPressure] cut off: the threshold becomes 0, a full press stays 1. */
+    fun inputPressure(raw: Float): Float {
+        val min = minPressure.coerceIn(0.0, MAX_MIN_PRESSURE).toFloat()
+        return if (min <= 0f) raw.coerceIn(0f, 1f) else ((raw - min) / (1 - min)).coerceIn(0f, 1f)
+    }
+
+    companion object {
+        const val MAX_MIN_PRESSURE = 0.5
+    }
 }
 
 /** Small JSON values in SharedPreferences. */
