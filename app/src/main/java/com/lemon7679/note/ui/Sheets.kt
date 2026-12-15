@@ -668,7 +668,8 @@ fun SettingsScreen(app: AppModel, onEditAccount: (NasAccount) -> Unit, onDismiss
                     Slider(s.minPressure.toFloat(), { v -> app.updateSettings { it.copy(minPressure = (v * 100).roundToInt() / 100.0) } },
                         valueRange = 0f..AppSettings.MAX_MIN_PRESSURE.toFloat(),
                         colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent))
-                    Text("펜을 이보다 약하게 대면 써지지 않습니다 (펜·형광펜·지우개). 펜이 살짝 스치기만 해도 점이나 선이 생기면 조금씩 올려 보세요. " +
+                    Text("펜을 이보다 약하게 대면 써지지 않고, 쓰는 도중에도 이보다 약해지면 획이 거기서 끊깁니다 (펜·형광펜·지우개). " +
+                        "펜이 살짝 스치기만 해도 점이나 선이 생기거나 펜을 뗄 때 꼬리가 남으면 조금씩 올려 보세요. " +
                         "이 압력을 넘는 순간부터 가장 가는 굵기로 써지기 시작합니다.",
                         style = NoteTheme.Fonts.caption, color = c.textSecondary)
                 }

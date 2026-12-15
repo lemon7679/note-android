@@ -110,7 +110,7 @@ data class AppSettings(
     val scribbleToErase: Boolean = true,
     /** Show where the pen will land (a dot the size of the pen tip) while it hovers over the page. */
     val hoverPreview: Boolean = true,
-    /** 최소 입력 압력 0…[MAX_MIN_PRESSURE]: the stylus writes only once it presses at least this hard (0 = any touch). */
+    /** 최소 입력 압력 0…[MAX_MIN_PRESSURE]: the stylus writes only while it presses at least this hard (0 = any touch): a stroke starts once the pressure reaches it and ends as soon as it falls under it again. */
     val minPressure: Double = 0.0,
     /** Stylus button click while hovering (holding it while drawing always erases). */
     val stylusButtonAction: StylusButtonAction = StylusButtonAction.WHEEL,
@@ -131,6 +131,13 @@ data class AppSettings(
     /** The stylus presses hard enough to write. */
     fun pressed(pressure: Float): Boolean = minPressure <= 0 || pressure >= minPressure
 
+    /**
+     * The stylus still presses hard enough to keep writing: a stroke that has started ends once the
+     * pressure falls a little below the threshold it started at (so a pressure hovering right at
+     * the threshold does not chop the line into dashes).
+     */
+    fun holds(pressure: Float): Boolean = minPressure <= 0 || pressure >= minPressure * HOLD_RATIO
+
     /** Stylus pressure with the part under [minPressure] cut off: the threshold becomes 0, a full press stays 1. */
     fun inputPressure(raw: Float): Float {
         val min = minPressure.coerceIn(0.0, MAX_MIN_PRESSURE).toFloat()
@@ -139,6 +146,7 @@ data class AppSettings(
 
     companion object {
         const val MAX_MIN_PRESSURE = 0.5
+        const val HOLD_RATIO = 0.8
     }
 }
 

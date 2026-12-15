@@ -156,6 +156,8 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
     private var drawStart = 0L
     /** [Mode.WAITING]: the pen touches the screen more lightly than the minimum input pressure; this tool starts once it presses harder. */
     private var waitingTool = EditorTool.PEN
+    /** The tool of the stroke being drawn (pen or highlighter). */
+    private var drawingTool = EditorTool.PEN
     private var erased = false
     private var eraserPoint: Pair<Float, Float>? = null
     private val lasso = ArrayList<Pair<Float, Float>>()
@@ -1168,10 +1170,10 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
     }
 
     /** Adds the event's samples to the stroke, from history index [from] on. */
-    private fun feed(e: MotionEvent, i: Int, s: PageState, from: Int = 0) {
+    private fun feed(e: MotionEvent, i: Int, s: PageState) {
         val frame = frameOf(s.page.id) ?: return
         val samples = ArrayList<PenSample>(e.historySize + 1)
-        for (h in from until e.historySize) samples += sample(e, i, frame, h)
+        for (h in 0 until e.historySize) samples += sample(e, i, frame, h)
         samples += sample(e, i, frame)
         builder.add(samples)
         for (p in samples) strokePoints += p.x to p.y
@@ -1296,6 +1298,7 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
                     // Too light a touch (최소 입력 압력): nothing is written until the pen presses harder.
                     mode = Mode.WAITING
                     waitingTool = tool
+                    erased = false
                     invalidate()
                 } else if (tool == EditorTool.ERASER) {
                     beginErasing(s, px, py)
@@ -1324,6 +1327,7 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
 
     private fun beginDrawing(s: PageState, tool: EditorTool, first: PenSample, time: Long) {
         mode = Mode.DRAWING
+        drawingTool = tool
         drawStart = time
         tools.configure(builder, layoutScale * zoom)
         builder.setShapeConstraint(fingers.isNotEmpty())
@@ -1346,28 +1350,96 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
         invalidate()
     }
 
+    /** 최소 입력 압력 applies to this pointer: the stylus writes only while it presses hard enough. */
+    private fun pressureGated(e: MotionEvent, i: Int) = isStylus(e, i) && settings.minPressure > 0
+
     /**
-     * [Mode.WAITING]: starts the waiting tool at the event's first sample that presses hard
-     * enough. Returns the history index the rest of the event continues from, or null while
-     * the pen is still too light.
+     * Runs the event's samples through 최소 입력 압력, one after the other: a stroke (or an erase)
+     * ends at the first sample that is too light and a new one starts at the next sample that
+     * presses hard enough — so the trail of a lifting pen is never written. While the pen is
+     * too light ([Mode.WAITING]) the cursor follows it.
      */
-    private fun beginWhenPressed(e: MotionEvent, i: Int, s: PageState): Int? {
-        val frame = frameOf(s.page.id) ?: return null
-        var h = 0
-        while (h < e.historySize && !settings.pressed(e.getHistoricalPressure(i, h))) h++
-        val current = h == e.historySize
-        if (current && !settings.pressed(e.getPressure(i))) {
-            invalidate()   // the cursor follows the pen
-            return null
+    private fun track(e: MotionEvent, i: Int, s: PageState) {
+        val frame = frameOf(s.page.id) ?: return
+        val n = e.historySize   // sample k < n is historical, k == n is the event's current one
+        fun pressure(k: Int) = if (k < n) e.getHistoricalPressure(i, k) else e.getPressure(i)
+        fun pagePoint(k: Int) = if (k < n) toPage(frame, e.getHistoricalX(i, k), e.getHistoricalY(i, k)) else toPage(frame, e.getX(i), e.getY(i))
+        fun penSample(k: Int) = if (k < n) sample(e, i, frame, k) else sample(e, i, frame)
+        var k = 0
+        while (k <= n) {
+            when (mode) {
+                Mode.WAITING -> {
+                    if (settings.pressed(pressure(k))) {
+                        if (waitingTool == EditorTool.ERASER) {
+                            val before = erased
+                            val (x, y) = pagePoint(k)
+                            beginErasing(s, x, y)
+                            erased = before
+                        } else {
+                            beginDrawing(s, waitingTool, penSample(k), if (k < n) e.getHistoricalEventTime(k) else e.eventTime)
+                        }
+                    }
+                    k++
+                }
+                Mode.DRAWING -> {
+                    var end = k
+                    while (end <= n && settings.holds(pressure(end))) end++
+                    if (end > k) {
+                        val samples = ArrayList<PenSample>(end - k)
+                        for (j in k until end) samples += penSample(j)
+                        builder.add(samples)
+                        for (p in samples) strokePoints += p.x to p.y
+                    }
+                    if (end <= n) {
+                        finishStroke(s)
+                        waitingTool = drawingTool
+                        mode = Mode.WAITING
+                    }
+                    k = end
+                }
+                Mode.ERASING -> {
+                    var end = k
+                    while (end <= n && settings.holds(pressure(end))) end++
+                    for (j in k until end) {
+                        val (x, y) = pagePoint(j)
+                        if (s.ink.eraseMove(x, y)) erased = true
+                        eraserPoint = x to y
+                    }
+                    if (end <= n) {
+                        s.ink.eraseEnd()
+                        flushEraseDirty()
+                        refreshNow(s, s.ink.takeDirty())
+                        eraserPoint = null
+                        waitingTool = EditorTool.ERASER
+                        mode = Mode.WAITING
+                    }
+                    k = end
+                }
+                else -> return
+            }
         }
-        if (waitingTool == EditorTool.ERASER) {
-            val (x, y) = if (current) toPage(frame, e.getX(i), e.getY(i)) else toPage(frame, e.getHistoricalX(i, h), e.getHistoricalY(i, h))
-            beginErasing(s, x, y)
-        } else {
-            beginDrawing(s, waitingTool, if (current) sample(e, i, frame) else sample(e, i, frame, h),
-                if (current) e.eventTime else e.getHistoricalEventTime(h))
+        if (mode == Mode.ERASING) {
+            // Redraw the erased area once per frame (see move()).
+            s.ink.takeDirty()?.let { d ->
+                erasePage = s
+                eraseDirty = eraseDirty?.apply { union(d) } ?: RectF(d)
+            }
         }
-        return h + 1
+        if (mode == Mode.WAITING) invalidate()   // the cursor follows the pen
+        scheduleFrame()
+    }
+
+    /** Ends the stroke being drawn and adds it to the page (unless it was a scribble that erased). */
+    private fun finishStroke(s: PageState) {
+        builder.end()
+        if (!scratchOut(s)) {
+            val strokeId = s.ink.commit(builder)
+            refreshNow(s, s.ink.takeDirty(), immediate = true)   // new stroke into the tiles first…
+            s.clearOverlay()                    // …then drop the overlay: no flicker
+            if (strokeId != 0L) model.noteInkEdit(s.page.id)
+        }
+        endLiveStroke()
+        strokePoints.clear()
     }
 
     private fun startElementDrag(element: PageElement, px: Float, py: Float, vx: Float, vy: Float) {
@@ -1429,19 +1501,20 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
         val i = e.findPointerIndex(activePointer)
         if (i < 0) return
         val s = activePage
-        // Samples before `from` were below the minimum input pressure (the stroke starts after them).
-        var from = 0
-        if (mode == Mode.WAITING) from = beginWhenPressed(e, i, s ?: return) ?: return
+        if (s != null && (mode == Mode.WAITING || ((mode == Mode.DRAWING || mode == Mode.ERASING) && pressureGated(e, i)))) {
+            track(e, i, s)
+            return
+        }
         when (mode) {
             Mode.LASER -> {
                 for (h in 0 until e.historySize) laser += Triple(e.getHistoricalX(i, h), e.getHistoricalY(i, h), e.getHistoricalEventTime(h))
                 laser += Triple(e.getX(i), e.getY(i), e.eventTime)
                 scheduleFrame()
             }
-            Mode.DRAWING -> if (s != null) feed(e, i, s, from)
+            Mode.DRAWING -> if (s != null) feed(e, i, s)
             Mode.ERASING -> if (s != null) {
                 val frame = frameOf(s.page.id) ?: return
-                for (h in from until e.historySize) {
+                for (h in 0 until e.historySize) {
                     val (x, y) = toPage(frame, e.getHistoricalX(i, h), e.getHistoricalY(i, h))
                     if (s.ink.eraseMove(x, y)) erased = true
                 }
@@ -1520,6 +1593,10 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
             return
         }
         val s = activePage
+        // The last samples may fall under the minimum input pressure and end the stroke early.
+        val gated = !cancelled && s != null && pressureGated(e, i) &&
+            (mode == Mode.WAITING || mode == Mode.DRAWING || mode == Mode.ERASING)
+        if (gated && s != null) track(e, i, s)
         when (mode) {
             Mode.LASER -> laserEnd = SystemClock.uptimeMillis()
             Mode.DRAWING -> if (s != null) {
@@ -1527,18 +1604,16 @@ class CanvasView(context: Context, private val model: EditorModel, private val h
                     builder.cancel()
                     s.clearOverlay()
                     endLiveStroke()
+                    strokePoints.clear()
                 } else {
-                    feed(e, i, s)
-                    builder.end()
-                    if (!scratchOut(s)) {
-                        val strokeId = s.ink.commit(builder)
-                        refreshNow(s, s.ink.takeDirty(), immediate = true)   // new stroke into the tiles first…
-                        s.clearOverlay()                    // …then drop the overlay: no flicker
-                        if (strokeId != 0L) model.noteInkEdit(s.page.id)
-                    }
-                    endLiveStroke()
+                    if (!gated) feed(e, i, s)
+                    finishStroke(s)
                 }
-                strokePoints.clear()
+            }
+            Mode.WAITING -> if (s != null && waitingTool == EditorTool.ERASER && erased) {
+                // An erase earlier in this touch already ended when the pen became too light.
+                model.noteInkEdit(s.page.id)
+                erased = false
             }
             Mode.ERASING -> if (s != null) {
                 s.ink.eraseEnd()
